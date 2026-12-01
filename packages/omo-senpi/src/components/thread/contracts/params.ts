@@ -1,4 +1,4 @@
-import { type Static, Type } from "typebox"
+import { Type } from "typebox"
 
 import {
   AllScope,
@@ -9,6 +9,8 @@ import {
   Summary,
   THREAD_READ_DEFAULT_BYTES,
   THREAD_READ_MAX_BYTES,
+  THREAD_TAIL_DEFAULT_ITEMS,
+  THREAD_TAIL_MAX_ITEMS,
   ThreadAddress,
   ThreadDeliveryMode,
   thinkingLevel,
@@ -68,7 +70,7 @@ export const ThreadReadParams = Type.Object({
   cursor: Type.Optional(
     Type.String({
       description:
-        "Opaque cursor from an earlier thread_read (tool.thread_read() in an eval cell) to page the older messages of a truncated read (a read without one returns the newest messages that fit max_bytes); a transcript revision that moved past it returns cursor_stale.",
+        "Omit for the newest messages (or the first ones with from_start); pass next_cursor for another page. After message_too_large on a file tail, pass error.details.next_cursor to scan from the beginning, at most 1 MiB per call. Recovery skips records larger than the scan window or max_bytes; follow next_cursor even on empty pages. A changed transcript returns cursor_stale.",
     }),
   ),
   max_bytes: Type.Optional(
@@ -76,6 +78,18 @@ export const ThreadReadParams = Type.Object({
       minimum: 1,
       maximum: THREAD_READ_MAX_BYTES,
       description: `Byte budget for the returned transcript slice, default ${THREAD_READ_DEFAULT_BYTES} and capped at ${THREAD_READ_MAX_BYTES}; a longer transcript returns truncated with next_cursor.`,
+    }),
+  ),
+  limit: Type.Optional(
+    Type.Integer({
+      minimum: 1,
+      description: `How many of the newest messages the read's window holds, default ${THREAD_TAIL_DEFAULT_ITEMS}; more than ${THREAD_TAIL_MAX_ITEMS} reads ${THREAD_TAIL_MAX_ITEMS} and answers reduced.limit. next_cursor pages within the window. Not with cursor or from_start.`,
+    }),
+  ),
+  from_start: Type.Optional(
+    Type.Boolean({
+      description:
+        "Read from the transcript's first message forward; follow next_cursor to its last. Not with cursor or limit.",
     }),
   ),
   wait_ms: Type.Optional(
@@ -251,17 +265,21 @@ const ThreadArchiveParams = Type.Object({
   idempotency_key: IdempotencyKey,
 })
 
-export type ThreadCreateInput = Static<typeof ThreadCreateParams>
-export type ThreadListInput = Static<typeof ThreadListParams>
-export type ThreadReadInput = Static<typeof ThreadReadParams>
-export type ThreadSendInput = Static<typeof ThreadSendParams>
-export type ThreadInterruptInput = Static<typeof ThreadInterruptParams>
-export type ThreadCloseInput = Static<typeof ThreadCloseParams>
-export type ThreadHandoffInput = Static<typeof ThreadHandoffParams>
-export type ThreadRenameInput = Static<typeof ThreadRenameParams>
-export type ThreadSetModelInput = Static<typeof ThreadSetModelParams>
-export type ThreadSetReasoningInput = Static<typeof ThreadSetReasoningParams>
-export type ThreadArchiveInput = Static<typeof ThreadArchiveParams>
+// Each schema's static type, written out in ./param-types (pinned there to these schemas).
+export type {
+  ThreadArchiveInput,
+  ThreadCloseInput,
+  ThreadCreateInput,
+  ThreadHandoffInput,
+  ThreadInterruptInput,
+  ThreadListInput,
+  ThreadReadInput,
+  ThreadRenameInput,
+  ThreadSendInput,
+  ThreadSetModelInput,
+  ThreadSetReasoningInput,
+  ThreadToolName,
+} from "./param-types"
 
 export const threadToolParamSchemas = {
   thread_create: ThreadCreateParams,
@@ -276,5 +294,3 @@ export const threadToolParamSchemas = {
   thread_set_reasoning: ThreadSetReasoningParams,
   thread_archive: ThreadArchiveParams,
 } as const
-
-export type ThreadToolName = keyof typeof threadToolParamSchemas

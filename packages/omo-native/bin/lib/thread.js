@@ -5,6 +5,7 @@ import { pathToFileURL } from "node:url"
 
 import { integerOption, parseArgs, stateOption, THREAD_EXIT, THREAD_STATES } from "./thread-args.js"
 import { escapeForDisplay } from "./display-escape.js"
+import { isReadCursor } from "./thread-read-cursor.js"
 import { humanLines } from "./thread-output.js"
 
 export { THREAD_EXIT } from "./thread-args.js"
@@ -17,12 +18,13 @@ export { THREAD_EXIT } from "./thread-args.js"
  */
 
 const USAGE = [
-  "usage: omo thread <list|send|read|close> [options] [--json]",
+  "usage: omo thread <list|send|read|close|resume> [options] [--json]",
   "",
   "  list      [--all-scope] [--state opening|running|idle|inactive|archived[,...]]  (repeatable; default: all but archived)",
   "  send      <target> <text> [--mode auto|steer|follow_up] [--expected-turn <n>] [--idempotency-key <k>] [--collapse-key <k>]",
-  "  read      <target> [--limit <items>] [--max-bytes <n>] [--cursor <c>]",
+  "  read      <target> [--limit <items>] [--from-start] [--max-bytes <n>] [--cursor <c>]",
   "  close     <target> [--force | --graceful [--wait-ms <n>]] [--idempotency-key <k>]",
+  "  resume    <target>  (interrupted runs only)",
   "",
   "  <target>/<session> takes a thread id, session id, alias, exact name, unique id prefix,",
   "                or <device>/<thread> (device: id, here, name or unique device id prefix)",
@@ -34,6 +36,12 @@ const USAGE = [
 const COMMON = ["--json", "--all-scope"]
 
 const COMMANDS = {
+  resume: {
+    values: [],
+    booleans: [],
+    arity: [1, 1],
+    call: (sdk, p, _o, scope) => sdk.resume({ ...scope, thread: p[0] }),
+  },
   list: {
     values: ["--state"],
     repeatable: ["--state"],
@@ -61,13 +69,18 @@ const COMMANDS = {
   },
   read: {
     values: ["--limit", "--max-bytes", "--cursor"],
-    booleans: [],
+    booleans: ["--from-start"],
     arity: [1, 1],
-    call: async (sdk, p, o, scope) =>
-      lastItems(
-        await sdk.read({ ...scope, thread: p[0], max_bytes: integerOption(o, "--max-bytes"), cursor: o["--cursor"] }),
-        integerOption(o, "--limit"),
-      ),
+    // #15146: the window is the reader's, so --limit widens it past 60 and --from-start reads from the first message.
+    call: (sdk, p, o, scope, flags) =>
+      sdk.read({
+        ...scope,
+        thread: p[0],
+        max_bytes: integerOption(o, "--max-bytes"),
+        cursor: o["--cursor"],
+        limit: integerOption(o, "--limit"),
+        ...(flags.has("--from-start") ? { from_start: true } : {}),
+      }),
   },
   close: {
     values: ["--wait-ms", "--idempotency-key"],
@@ -88,11 +101,6 @@ const COMMANDS = {
 
 const INTEGER_FLAGS = ["--expected-turn", "--limit", "--max-bytes"]
 const CHOICE_FLAGS = { "--mode": ["auto", "steer", "follow_up"] }
-
-function lastItems(result, limit) {
-  if (limit === undefined || result.kind !== "ok") return result
-  return { ...result, items: result.items.slice(Math.max(0, result.items.length - limit)) }
-}
 
 function validate(name, parsed) {
   const [min, max] = COMMANDS[name].arity
@@ -127,7 +135,9 @@ function launchJson(args) {
 export function threadExitCode(result) {
   if (result?.kind === "ok") return THREAD_EXIT.ok
   const code = result?.error?.code
-  if (code === "host_unavailable") return THREAD_EXIT.unavailable
+  // Nothing answering: no host, no device service to reach another device through, or this device signed out (#15689).
+  if (code === "host_unavailable" || code === "device_service_unavailable" || code === "signed_out")
+    return THREAD_EXIT.unavailable
   if (code === "internal_error") return THREAD_EXIT.failed
   return THREAD_EXIT.refused
 }
@@ -274,6 +284,16 @@ export async function runThreadCommand(args, options) {
       `Run omo thread --help for the ${name} options.`,
     )
     return THREAD_EXIT.usage
+  }
+  if (name === "read" && parsed.options["--cursor"] !== undefined && !isReadCursor(parsed.options["--cursor"])) {
+    refuse(
+      options,
+      json,
+      "cursor_invalid",
+      "omo thread read: the cursor was not issued by the reader.",
+      "Run omo thread read without --cursor to get a fresh cursor.",
+    )
+    return THREAD_EXIT.refused
   }
   const loaded = await loadThreadSdk(options)
   if (loaded.error !== undefined && loaded.code === "internal_error") {
