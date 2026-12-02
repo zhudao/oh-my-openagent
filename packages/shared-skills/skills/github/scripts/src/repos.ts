@@ -17,7 +17,7 @@ const release = (x: unknown) => ({
 export const repoOps = (gh: GitHub) => ({
   view: op({
     description:
-      "Repository facts: default branch, visibility, archived, description, counts, topics. Replaces `gh repo view --json`.",
+      "Repository facts: default branch, visibility, archived, description, counts, topics, and the merge settings (allowed merge methods, auto-merge, delete branch on merge, update branch). Replaces `gh repo view --json` including squashMergeAllowed, deleteBranchOnMerge and autoMergeAllowed.",
     input: s.object({ repo: repoField }),
     annotations: reads,
     run: async ({ repo }) => {
@@ -38,6 +38,14 @@ export const repoOps = (gh: GitHub) => ({
         ),
         pushedAt: optStr(x, "pushed_at"),
         url: str(x, "html_url"),
+        merge: {
+          mergeCommit: at(x, "allow_merge_commit") !== false,
+          squash: at(x, "allow_squash_merge") !== false,
+          rebase: at(x, "allow_rebase_merge") !== false,
+          autoMerge: at(x, "allow_auto_merge") === true,
+          deleteBranchOnMerge: at(x, "delete_branch_on_merge") === true,
+          updateBranch: at(x, "allow_update_branch") === true,
+        },
       };
     },
   }),
@@ -51,12 +59,9 @@ export const releaseOps = (gh: GitHub) => ({
     annotations: reads,
     run: async ({ repo, limit }) => {
       const r = await gh.repo(repo);
-      return {
-        repo: r.full,
-        releases: (await gh.list(`repos/${r.full}/releases`, limit ?? 20)).map(
-          release,
-        ),
-      };
+      const max = limit ?? 20;
+      const raw = await gh.list(`repos/${r.full}/releases`, max + 1);
+      return { repo: r.full, items: raw.slice(0, max).map(release), truncated: raw.length > max };
     },
   }),
   view: op({

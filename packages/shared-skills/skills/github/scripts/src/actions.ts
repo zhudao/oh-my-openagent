@@ -1,7 +1,8 @@
 import { op, s } from "../vendor/surface/index.ts";
 import { enc, limitField, reads, repoField, writes } from "./fields.ts";
 import type { GitHub } from "./http.ts";
-import { FAILED, runLogOps } from "./run-logs.ts";
+import { FAILED } from "./run-log-jobs.ts";
+import { runLogOps } from "./run-logs.ts";
 import { resolveWorkflow } from "./workflows.ts";
 import { arr, at, num, optNum, optStr, str } from "./read.ts";
 
@@ -71,12 +72,22 @@ export const actionOps = (gh: GitHub) => ({
           "waiting",
           "requested",
           "pending",
+          "action_required",
+          "neutral",
+          "skipped",
+          "stale",
+          "timed_out",
         ]),
       ),
+      actor: s.optional(s.string({ description: "Login of the user who triggered the runs." })),
+      created: s.optional(
+        s.string({ description: "Date or range: 2026-12-01, >=2026-11-01, 2026-11-01..2026-11-30." }),
+      ),
+      excludePullRequests: s.optional(s.boolean({ description: "Leave out the pull_requests list of each run." })),
       limit: limitField(20),
     }),
     annotations: reads,
-    run: async ({ repo, workflow, branch, sha, event, status, limit }) => {
+    run: async ({ repo, workflow, branch, sha, event, status, actor, created, excludePullRequests, limit }) => {
       const r = await gh.repo(repo);
       // A display name ("CI") is resolved to its id; a file name or id is used as is.
       const id =
@@ -87,11 +98,20 @@ export const actionOps = (gh: GitHub) => ({
         id === undefined
           ? `repos/${r.full}/actions/runs`
           : `repos/${r.full}/actions/workflows/${enc(id)}/runs`;
-      const raw = await gh.list(path, limit ?? 20, {
-        query: { branch, head_sha: sha, event, status },
+      const max = limit ?? 20;
+      const raw = await gh.list(path, max + 1, {
+        query: {
+          branch,
+          head_sha: sha,
+          event,
+          status,
+          actor,
+          created,
+          exclude_pull_requests: excludePullRequests,
+        },
         key: "workflow_runs",
       });
-      return { repo: r.full, runs: raw.map(runSummary) };
+      return { repo: r.full, items: raw.slice(0, max).map(runSummary), truncated: raw.length > max };
     },
   }),
   view: op({
