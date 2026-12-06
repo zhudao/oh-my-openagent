@@ -11,7 +11,10 @@
     "./conformance/world": "./test/local-api/conformance/world.ts",
     "./device-service": "./src/device-service.ts",
     "./local-only": "./src/local-only.ts",
-    "./state-dir": "./src/state-dir.ts"
+    "./owner-only": "./src/owner-only.ts",
+    "./service-diagnostics": "./src/service-diagnostics.ts",
+    "./state-dir": "./src/state-dir.ts",
+    "./windows-task-query": "./src/windows-task-query.ts"
   },
   "dependencies": {
     "@oh-my-opencode/utils": "workspace:*"
