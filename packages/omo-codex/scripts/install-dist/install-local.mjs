@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// omo-codex-install:20c20740341f8b6eb022b44736107678a8d86083aca4319a14756de02ac3eeb5:a80b93d2077cccc90dbd40ca12b7157bdbb5d495a25052363295e61214610716
+// omo-codex-install:c4ee4eae731abf4ef20e2f1f5838045bf83d2754e5c158a823151ca8c1f0cefe:ebcca909f2bc30b9d35d990f4f31c6742fb5f7c6c5d2725509b44fc3c386fca9
 var __esm = (fn, res, err) => () => {
   if (fn)
     try {
@@ -7284,7 +7284,7 @@ function canonicalizeCategoriesRecord(categories, path, renames) {
       result[name] = definition;
       continue;
     }
-    const dropped = Object.hasOwn(categories, canonical);
+    const dropped = Object.hasOwn(categories, canonical) || Object.hasOwn(result, canonical);
     renames.push({ canonical, dropped, legacy: name, path: joinPath(path, name) });
     if (!dropped)
       result[canonical] = definition;
@@ -7322,7 +7322,10 @@ function canonicalizeLegacyCategoryNames(document) {
 }
 var LEGACY_CATEGORY_NAME_ALIASES;
 var init_legacy_category_names = __esm(() => {
-  LEGACY_CATEGORY_NAME_ALIASES = { deep: "deep-low" };
+  LEGACY_CATEGORY_NAME_ALIASES = {
+    "deep-low": "deep",
+    "deep-high": "deep"
+  };
 });
 
 // packages/omo-config-core/src/schema/legacy-harness-names.ts
@@ -19395,7 +19398,7 @@ var package_default;
 var init_package = __esm(() => {
   package_default = {
     name: "@oh-my-opencode/omo-codex",
-    version: "5.1.106",
+    version: "5.1.107",
     type: "module",
     private: true,
     description: "Codex harness adapter for oh-my-openagent. Vendored Codex plugin namespace (omo) + TypeScript installer + telemetry.",
