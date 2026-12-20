@@ -22,6 +22,7 @@ function fakeDevice(
     readonly snapshotAfterAttach?: boolean
     readonly soloHeld?: Promise<void>
     readonly onAttach?: (key: string) => void
+    readonly onStateRead?: () => void
   } = {},
 ) {
   const attaches: string[] = []
@@ -124,6 +125,7 @@ function fakeDevice(
           },
           command: async (rpc: JsonObject): Promise<CommandResult> => {
             engine.commands?.push(String(rpc["type"]))
+            options.onStateRead?.()
             if ((engine.failures ?? 0) > 0) {
               engine.failures = (engine.failures ?? 0) - 1
               return {
@@ -343,6 +345,24 @@ describe("watch v2 (#12719): a remote session followed across drops, restarts an
     expect(seen.log).toEqual(["record a", "record b", "record c", "record d"])
   })
 
+  test("#given a new snapshot and an overflow #when its retained status repeats #then it follows the resync once", async () => {
+    const device = fakeDevice({ state: IDLE })
+    const seen = recorder()
+    const watch = await watching(portOver(device), seen.handlers)
+    const status = { type: "session_status", status: "idle" }
+    const batch = [...Array.from({ length: 256 }, () => ({ type: "message_update" })), status]
+    device.snapshot(2)
+    device.records(
+      2,
+      batch,
+      batch.map((_, index) => index + 1),
+    )
+    device.records(2, [status, { type: "agent_start", turnId: "8" }], [257, 258])
+    await seen.until(3)
+    watch.stop()
+    expect(seen.log).toEqual(["resync idle -> idle settled=[]", "record session_status", "record agent_start 8"])
+  })
+
   test("#given the local device service restarts #when its connection closes #then the watch says lost once, reconnects, re-attaches and resyncs, and does not end", async () => {
     const engine = { state: RUNNING as JsonObject }
     const device = fakeDevice(engine)
@@ -374,6 +394,92 @@ describe("watch v2 (#12719): a remote session followed across drops, restarts an
     watch.stop()
     expect([seen.log, device.attaches]).toEqual([["resync running -> idle settled=[7] restarted"], ["s1", "s1-after"]])
   })
+
+  test.each([{ gone: false }, { gone: true }])(
+    "#given a session relocated after session_replaced #when its first read fails during a transient detach (gone=$gone) #then the restart survives until the next read",
+    async ({ gone }) => {
+      let reads = 0
+      const device = fakeDevice(
+        { state: IDLE, failures: 1 },
+        {
+          onStateRead: () => {
+            reads++
+            if (reads === 1) device.current().end("peer_detached")
+            if (reads === 2 && gone) {
+              delete device.locate.key
+              throw new LocalApiError("session_not_found", "replacement gone")
+            }
+          },
+        },
+      )
+      device.locate.key = "s1-after"
+      const seen = recorder()
+      const delays: number[] = []
+      const watch = await watching(portOver(device, undefined, delays), seen.handlers, false)
+
+      device.current().end("session_replaced")
+      if (gone) {
+        expect(await watch.ended).toBe("session_replaced")
+        expect(seen.log).toEqual(["lost peer_detached"])
+      } else {
+        await seen.until(2)
+        device.snapshot(2)
+        await seen.until(3)
+        watch.stop()
+        expect(seen.log).toEqual([
+          "lost peer_detached",
+          "resync - -> idle settled=[] restarted",
+          "resync idle -> idle settled=[]",
+        ])
+      }
+      expect(device.attaches).toEqual(["s1", "s1-after", "s1-after"])
+      expect(delays).toEqual([1_000])
+    },
+  )
+
+  test.each([
+    { reason: "peer_detached", retry: false, loss: "lost peer_detached" },
+    { reason: "peer_detached", retry: true, loss: "lost closed" },
+    { reason: "session_replaced", retry: false, loss: undefined },
+    { reason: "session_closed", retry: false, loss: undefined },
+  ])(
+    "#given a state read in recovery (retry=$retry) #when $reason races its failure #then one recovery delivers the first replacement record",
+    async ({ reason, retry, loss }) => {
+      let reads = 0
+      const device = fakeDevice(
+        { state: IDLE, failures: 1 },
+        {
+          onStateRead: () => {
+            reads++
+            if (reads === 1) device.current().end(reason)
+            if (reads === 2) {
+              device.records(1, [{ type: "agent_start", turnId: "8" }], [1])
+              device.records(1, [{ type: "marker" }])
+            }
+          },
+        },
+      )
+      device.locate.key = "s1-after"
+      const seen = recorder()
+      const delays: number[] = []
+      const watch = await watching(portOver(device, undefined, delays), seen.handlers, false)
+
+      if (retry) device.current().end("closed")
+      else device.snapshot(2)
+      await seen.until(loss === undefined ? 3 : 4)
+      watch.stop()
+
+      expect(seen.log).toEqual([
+        ...(loss === undefined ? [] : [loss]),
+        `resync - -> idle settled=[]${loss === undefined ? " restarted" : ""}`,
+        "record agent_start 8",
+        "record marker",
+      ])
+      expect(device.attaches).toEqual(retry ? ["s1", "s1", "s1"] : ["s1", loss === undefined ? "s1-after" : "s1"])
+      expect(reads).toBe(2)
+      expect(delays).toEqual(loss === undefined ? [] : [1_000])
+    },
+  )
 
   // Review of #12725 at 46c89e3ce1 (MEDIUM): a get_state refusal on a live attach re-held the pooled attach at once and
   // resynced again, with no backoff and a lost line per pass.
@@ -501,6 +607,19 @@ describe("watch v2 (#12719): a remote session followed across drops, restarts an
     await seen.until(1)
     watch.stop()
     expect(seen.log).toEqual(["resync running -> idle settled=[7]"])
+  })
+
+  test("#given two overflows #when the queue drains #then one resync precedes the next live record", async () => {
+    const device = fakeDevice({ state: IDLE })
+    const seen = recorder()
+    const watch = await watching(portOver(device), seen.handlers)
+    const backlog = Array.from({ length: 300 }, () => ({ type: "message_update" }))
+    device.records(1, backlog)
+    device.records(1, backlog)
+    device.records(1, [{ type: "agent_start", turnId: "8" }])
+    await seen.until(2)
+    watch.stop()
+    expect(seen.log).toEqual(["resync idle -> idle settled=[]", "record agent_start 8"])
   })
 
   test("#given `omo remote send` following a turn #when the relay drops before the turn ends #then the follow ends with the drop's reason, typed, instead of waiting through the re-attach", async () => {

@@ -13,6 +13,7 @@ import {
 import { CredentialStoreError, KeychainLockedError } from "../account-core/src/keystore"
 import { AccountsUnreachable } from "../account-core/src/login-prelude"
 import {
+  HELD_RECOVERY,
   MachineAlreadySignedIn,
   MachineCredentialUnreadable,
   MachineHeldByDeviceService,
@@ -93,8 +94,8 @@ function preconditionRefusal(error: unknown): Refusal | undefined {
   if (error instanceof MachineHeldByDeviceService)
     return refusal(
       "held_by_device_service",
-      "this computer's device service holds the device, so omo did not start over",
-      "sign in from the OmO desktop app on this computer to share it with omo",
+      "the device service holds this device but omo has no usable sign-in; no new device was registered",
+      HELD_RECOVERY,
     )
   if (error instanceof MachineAlreadySignedIn)
     return refusal("already_signed_in", "this machine already has an OmO sign-in", "use the existing sign-in")
@@ -266,7 +267,10 @@ async function signInWithCode(
   return refuse(dependencies, refusal(code, message, next_action, details))
 }
 
-export async function runSignInVerb(dependencies: SignInVerbDependencies, flags: readonly string[]): Promise<number> {
+export function precheckSignInFlags(
+  dependencies: Pick<SignInVerbDependencies, "output" | "error">,
+  flags: readonly string[],
+): number | undefined {
   // A probe for a program that drives this verb (enroll): it answers that the verb exists, the routes it takes, and
   // touches nothing.
   if (flags.length === 1 && flags[0] === "--check") {
@@ -274,6 +278,16 @@ export async function runSignInVerb(dependencies: SignInVerbDependencies, flags:
       dependencies.output(JSON.stringify({ event: "ready", via: [...SIGN_IN_ROUTES] } satisfies SignInEvent))
     return ACCOUNT_EXIT.ok
   }
+  if (flags.length > 1 || (flags.length === 1 && flags[0] !== "--stdin")) {
+    dependencies.error(USAGE)
+    return ACCOUNT_EXIT.invalid
+  }
+  return undefined
+}
+
+export async function runSignInVerb(dependencies: SignInVerbDependencies, flags: readonly string[]): Promise<number> {
+  const early = precheckSignInFlags(dependencies, flags)
+  if (early !== undefined) return early
   const options = await readOptions(flags, dependencies.readStdin)
   if (options === undefined) {
     dependencies.error(USAGE)

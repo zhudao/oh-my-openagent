@@ -1,5 +1,5 @@
-import { selectReceipt, classifyReceipt, insertReceipt } from "./delivery-receipts"
-import { receiptStorageKey } from "./receipt-storage-key"
+import { classifyReceipt, insertReceipt } from "./delivery-receipts"
+import { lookupReceipt } from "./receipt-storage-key"
 /**
  * Every statement the gateway store runs. Loaded only inside the store worker thread, which owns
  * the one `DatabaseSync` connection, so nothing here ever runs on a session loop.
@@ -733,28 +733,26 @@ export async function enqueue(
   const effectsAtStart = ctx.afterCommit?.length ?? 0
   const commitSql = ctx.afterCommit === undefined ? "COMMIT" : "RELEASE gateway_enqueue"
   try {
-    const cleared = deleteExpiredReceipt(
-      ctx,
-      {
-        principal: request.sender_principal,
-        operation: "deliver",
-        idempotency_key: receiptStorageKey(
-          ctx,
-          request.sender_principal,
-          "deliver",
-          request.receipt.idempotency_key,
-          request.now,
-        ),
-      },
-      request.now,
-    )
-    const receipt = selectReceipt(
+    const receiptLookup = lookupReceipt(
       ctx,
       request.sender_principal,
-      receiptStorageKey(ctx, request.sender_principal, "deliver", request.receipt.idempotency_key, request.now),
+      "deliver",
+      request.receipt.idempotency_key,
+      request.now,
     )
-    if (receipt !== undefined) {
-      const outcome = classifyReceipt(ctx, request, receipt)
+    const cleared = receiptLookup.expiredBlob
+      ? deleteExpiredReceipt(
+          ctx,
+          {
+            principal: request.sender_principal,
+            operation: "deliver",
+            idempotency_key: receiptLookup.storageKey,
+          },
+          request.now,
+        )
+      : 0
+    if (receiptLookup.live !== undefined) {
+      const outcome = classifyReceipt(ctx, request, receiptLookup.live, receiptLookup.storageKey)
       ctx.sql.exec(commitSql)
       committed = true
       return outcome
@@ -772,7 +770,7 @@ export async function enqueue(
     const collapse = collapseEarlier(ctx, request)
     if (collapse.absorbing !== undefined) {
       // The absorbed send keeps its own receipt, which the engine completes: a retry under its key replays this answer.
-      insertReceipt(ctx, request, collapse.absorbing.delivery_id, undefined)
+      insertReceipt(ctx, request, receiptLookup.storageKey, collapse.absorbing.delivery_id, undefined)
       const outcome: EnqueueOutcome = {
         kind: "collapsed",
         row: collapse.absorbing,
@@ -857,7 +855,7 @@ export async function enqueue(
     }
     insertDelivery(ctx, row)
     const position = queuePosition(ctx, row)
-    insertReceipt(ctx, request, row.delivery_id, intakeFields?.answer(row, position))
+    insertReceipt(ctx, request, receiptLookup.storageKey, row.delivery_id, intakeFields?.answer(row, position))
     marker = createMarker(ctx, row.target_durable_id, row.delivery_id, false)
     const retention = sweepRetentionIfDue(ctx, request.now, cleared)
     if (ctx.afterCommit === undefined) await ctx.hook("beforeDbCommit")
@@ -1200,15 +1198,8 @@ export async function claimRefusalNotice(
     )
       return false
     const key = `outcome-notice:${n.device}`
-    const stored = receiptStorageKey(ctx, key, "outcome_notice", n.row_id, request.now)
-    if (
-      ctx.sql.one(
-        ["delivery_id"],
-        "SELECT delivery_id FROM receipts WHERE principal = ? AND operation = 'outcome_notice' AND idempotency_key = ?",
-        [key, stored],
-      ) !== undefined
-    )
-      return false
+    const lookup = lookupReceipt(ctx, key, "outcome_notice", n.row_id, request.now)
+    if (lookup.live !== undefined || lookup.expiredBlob) return false
     if (
       !request.suppress &&
       takePairToken(ctx, { now: request.now, sender_principal: "outcome-notice", target_durable_id: n.device }) !==
@@ -1220,7 +1211,7 @@ export async function claimRefusalNotice(
       "INSERT INTO receipts (principal, operation, idempotency_key, args_hash, status, delivery_id, owner_instance, created_at, updated_at, expires_at) VALUES (?, 'outcome_notice', ?, ?, 'completed', ?, ?, ?, ?, ?)",
       [
         key,
-        stored,
+        lookup.storageKey,
         n.reason,
         n.row_id,
         ctx.config.instance_id,
@@ -1384,7 +1375,8 @@ export async function reconcile(ctx: StoreContext, request: ReconcileRequest): P
     const emitted = new Set(request.ledger.emitted)
     const transitions: { delivery_id: string; from: DeliveryState; to: DeliveryState }[] = []
     const dual: string[] = []
-    for (const row of selectRows(ctx, `target_durable_id = ? AND state IN ${OPEN_STATES}`, [target], "seq")) {
+    const openRows = selectRows(ctx, `target_durable_id = ? AND state IN ${OPEN_STATES}`, [target], "seq")
+    for (const row of openRows) {
       let to: DeliveryState = row.state
       if (row.state === "queued") {
         if (row.ledger_id != null && (alreadyWritten.has(row.delivery_id) || emitted.has(row.ledger_id))) {
@@ -1418,13 +1410,25 @@ export async function reconcile(ctx: StoreContext, request: ReconcileRequest): P
       transition(ctx, row, to, request.now)
       transitions.push({ delivery_id: row.delivery_id, from: row.state, to })
     }
-    for (const name of markerNames(ctx, target)) {
-      const state = ctx.sql.one(["state"], "SELECT state FROM deliveries WHERE delivery_id = ?", [name])?.state
-      if (state !== "queued") unlinkMarker(ctx, target, name)
+    const queued =
+      transitions.length === 0
+        ? openRows.filter((row) => row.state === "queued")
+        : selectRows(ctx, "target_durable_id = ? AND state = 'queued'", [target], "seq")
+    const markers = markerNames(ctx, target)
+    if (markers.length > 0) {
+      const queuedIds = new Set(queued.map((row) => row.delivery_id))
+      for (const name of markers) {
+        if (queuedIds.has(name)) continue
+        const state = ctx.sql.one(["state"], "SELECT state FROM deliveries WHERE delivery_id = ?", [name])?.state
+        if (state !== "queued") unlinkMarker(ctx, target, name)
+      }
     }
-    if ((request.turn_epoch ?? 0) > 0) write(ctx, NOTE_TURN_ISSUED_SQL, [target, target, request.turn_epoch ?? 0])
-    const queued = selectRows(ctx, "target_durable_id = ? AND state = 'queued'", [target], "seq")
-    return { queued, transitions, dual_runtime: dual, ...turnFloor(ctx, target) }
+    let floor = turnFloor(ctx, target)
+    if ((request.turn_epoch ?? 0) > floor.turn_epoch_issued) {
+      write(ctx, NOTE_TURN_ISSUED_SQL, [target, target, request.turn_epoch ?? 0])
+      floor = turnFloor(ctx, target)
+    }
+    return { queued, transitions, dual_runtime: dual, ...floor }
   })
 }
 
