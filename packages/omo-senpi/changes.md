@@ -1,3 +1,65 @@
+## 2026-12-20 - Use the selected home in the local launcher (#17463)
+
+The generated launcher consumes home flags before dispatch and resolves the first nonblank agent directory override to an absolute path. Regenerate an existing local launcher to pick up the fix.
+
+## 2026-12-20 - Refresh the rollback helper (#17454)
+
+Regenerate the migration runtime with the same locked socket check as the compiled launcher.
+
+## 2026-12-20 - Retry saved bug and crash reports (#17387)
+
+The terminal saves the redacted request privately on temporary failures. `/bug retry <key>` asks for confirmation and reuses the original body and request key.
+
+## 2026-12-20 - Refresh the task extension for Senpi 2026.12.20-7
+
+The bundled RPC runners retain the reset clock without copying the provider's diagnostic. The RPC reference now lists all 145 methods in the pinned engine (#17373).
+
+## 2026-12-20 - Align the adapter and task engine with Senpi 2026.12.20-7 (#17371)
+
+The adapter and task package select one engine version. The SDK, runtime build ID and Linux equivalence fixtures were regenerated from that install.
+
+## 2026-12-20 - Route legacy ultrabrain requests to deep (#17350)
+
+Native setup and task routing now use the same `deep` replacement as the shared configuration loader.
+
+## 2026-12-20 - Match SDK inventories to the remaining categories (#17348)
+
+Regenerated the root, shared chunk, account, config and enroll inventories after the category cleanup. Each drops the same deleted source file. The packaged outputs are unchanged.
+
+## 2026-12-20 - Route documentation searches to Explore (#17345)
+
+Planning and research skills now use Explore for local and external evidence. The SDK and telemetry use the same built-in roster.
+
+## 2026-12-20 - Retire four delegation category names (#17343)
+
+The task catalog now offers six built-in categories before provider availability checks. New category snapshots omit the retired names, while older snapshots still validate.
+
+## 2026-12-20 - Align the Senpi adapter with 2026.12.20-4 (#17340)
+
+The adapter and task package now use the same engine and aliases. The SDK and Linux equivalence fixtures were regenerated from that install.
+
+## 2026-12-20 - Load thread refusal templates before address lookup (#17335)
+
+After checking relay availability, the remote client loads the refusal templates before looking up a device or thread. A broken sidecar returns a fixed error without exposing its path or sending a command.
+
+## 2026-12-14 - Improve recall excerpts (#16730)
+
+The recall judge can see a more relevant passage within the same excerpt budget. Candidate ranking is unchanged.
+
+## 2026-12-20 - Align the Senpi adapter with 2026.12.20-3 (#17334)
+
+The adapter and task package use the same pinned engine and aliases. The SDK and Linux equivalence fixtures were regenerated from that install.
+
+## 2026-12-18 - Stop retaining retired feedback generations and emitted prompt ids (#17330)
+
+`components/feedback/index.ts` keeps one module-level SIGHUP/SIGTERM listener pair. Each interactive generation points it at its own crash marker's `markStopped()`, and the pair is added again only after a signal consumed it. Before, every TUI registration added a `process.once` pair that was never removed and kept that generation's `register()` scope alive. A signal still stops the marker and is raised again once no listener is left.
+
+`components/telemetry/omo-native-prompt.ts` drops the `completed` Set. Senpi mints a fresh `inputId` for every input event, so the Set never matched again and grew by one id per input; `pending` still dedupes a repeated disposition.
+
+## 2026-12-19 - Keep Senpi pin metadata and goldens in sync (#17300)
+
+Run the shared Senpi pin-bump command from the fast guard and the golden-refresh workflow so stale runtime build IDs fail before merge and are repaired automatically.
+
 ## 2026-12-19 - Pin Senpi 2026.12.19-12 (#17297)
 
 Regenerate the Senpi plugin bundles, lockfile, and generated artifacts with Bun 1.4.4 so OmO includes the latest merged Senpi fixes.
