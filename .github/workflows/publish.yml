@@ -1684,7 +1684,7 @@ jobs:
 
       - name: Upload the stamp bundle
         if: steps.prepare.outputs.needs_push == 'true'
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-stamp-bundle
           path: ${{ runner.temp }}/release-stamp/release-stamp.bundle
@@ -1727,6 +1727,9 @@ jobs:
   prepare-release-state:
     # Pin until this release/deploy path is proven on Ubuntu 26.04: #9935.
     runs-on: ubuntu-24.04
+    concurrency:
+      group: publish-cut-to-tag
+      cancel-in-progress: false
     needs: [generate-release-state, release-metadata]
     if: >-
       always() &&
@@ -1882,6 +1885,9 @@ jobs:
   dispatch-provenance-safe-publish:
     # Pin until this release/deploy path is proven on Ubuntu 26.04: #9936.
     runs-on: ubuntu-24.04
+    concurrency:
+      group: publish-cut-to-tag
+      cancel-in-progress: false
     timeout-minutes: 15
     needs: [pin-ci, gate-reuse, release-metadata, prepare-release-state, verify-exact-pinned-stamp]
     if: >-
@@ -1912,7 +1918,7 @@ jobs:
 
       - name: Upload the release's own CI receipt
         if: needs.pin-ci.outputs.ci_run_id != ''
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-ci-receipt-${{ needs.pin-ci.outputs.source_sha }}-${{ needs.prepare-release-state.outputs.release_sha }}-${{ needs.pin-ci.outputs.ci_run_id }}
           path: ${{ runner.temp }}/release-ci-receipt.txt
@@ -1935,7 +1941,7 @@ jobs:
 
       - name: Upload emergency child authority
         if: inputs.emergency_prs != ''
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.emergency_authority.outputs.name }}
           path: ${{ runner.temp }}/emergency-authority.txt
@@ -2061,6 +2067,25 @@ jobs:
               exit 1
             fi
           else
+            if [ -n "${SOURCE_SHA:-}" ] && [ "${LAZYCODEX_ONLY:-}" != "true" ] && [ -z "${EMERGENCY_PRS:-}" ]; then
+              git fetch --no-tags origin dev 2>/dev/null || true
+              git fetch --no-tags origin master 2>/dev/null || true
+              if git cat-file -e "${GITHUB_SHA}:.github/scripts/release-source-admission.sh" 2>/dev/null &&
+                git rev-parse -q --verify refs/remotes/origin/dev >/dev/null &&
+                { [ "${CHANNEL:-stable}" = beta ] || git rev-parse -q --verify refs/remotes/origin/master >/dev/null; }; then
+                admit_script="$(mktemp "$RUNNER_TEMP/release-source-admission.XXXXXXXXXX.sh")"
+                git show "${GITHUB_SHA}:.github/scripts/release-source-admission.sh" > "$admit_script"
+                (
+                  source "$admit_script"
+                  PREPARED_RELEASE_SHA="" \
+                  RELEASE_CHANNEL="${CHANNEL:-stable}" \
+                  EXCLUDE_RELEASE_TAG="${RELEASE_TAG}" \
+                  RELEASE_ADMISSION_SKIP_PUBLISHED_FILTER=1 \
+                  admit_release_source
+                )
+                rm -f "$admit_script"
+              fi
+            fi
             git tag "${RELEASE_TAG}" "$RELEASE_SHA"
             git push origin "${RELEASE_TAG}"
           fi
@@ -2679,7 +2704,7 @@ jobs:
           cat "$RUNNER_TEMP/release-notes/changelog.md"
 
       - name: Upload the release notes
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-notes
           path: ${{ runner.temp }}/release-notes
@@ -2879,7 +2904,7 @@ jobs:
           echo "sha256=$(sha256sum "$dir/SHA256SUMS" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
 
       - name: Upload the release hand-off
-        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: release-handoff
           path: ${{ runner.temp }}/release-handoff
@@ -3041,13 +3066,17 @@ jobs:
           # must fail the step instead of silently mis-assigning the badge.
           set -euo pipefail
 
-          # --target only applies when GitHub creates the tag, so an existing tag must already be the prepared source.
-          if git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
-            TAG_SHA="$(git rev-list --max-count=1 "v${VERSION}")"
-            if [ "$TAG_SHA" != "$RELEASE_SHA" ]; then
-              echo "::error::Existing tag v${VERSION} points to ${TAG_SHA}, not prepared release SHA ${RELEASE_SHA}."
-              exit 1
-            fi
+          # tag-prepared-source made the tag before anything was published. Never pass --target: for a commit whose workflow
+          # files differ from the default branch, GitHub then wants the workflows permission, which GITHUB_TOKEN cannot
+          # have, and answers 403 (cli/cli#9514).
+          if ! git rev-parse -q --verify "refs/tags/v${VERSION}" >/dev/null; then
+            echo "::error::Release tag v${VERSION} does not exist."
+            exit 1
+          fi
+          TAG_SHA="$(git rev-list --max-count=1 "v${VERSION}")"
+          if [ "$TAG_SHA" != "$RELEASE_SHA" ]; then
+            echo "::error::Existing tag v${VERSION} points to ${TAG_SHA}, not prepared release SHA ${RELEASE_SHA}."
+            exit 1
           fi
 
           LATEST_FLAG="$(gh release list --exclude-drafts --limit 1000 --json tagName --jq '.[].tagName' | bun script/release-latest-flag.ts "$VERSION")"
@@ -3061,7 +3090,7 @@ jobs:
               printf '%s\n' "$RECOVERY_NOTICE" >> "$GITHUB_STEP_SUMMARY"
             fi
           else
-            gh release create "v${VERSION}" "$LATEST_FLAG" --target "$RELEASE_SHA" --title "v${VERSION}" --notes-file /tmp/changelog.md
+            gh release create "v${VERSION}" "$LATEST_FLAG" --verify-tag --title "v${VERSION}" --notes-file /tmp/changelog.md
             echo "created=true" >> "$GITHUB_OUTPUT"
           fi
 
